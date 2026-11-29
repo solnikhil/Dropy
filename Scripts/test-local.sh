@@ -142,6 +142,17 @@ for name in rapid balanced smooth springy elastic-drop snap float pop jelly curt
 done
 "$app_binary" animation new "Check Drop" --from springy >/dev/null
 "$app_binary" animation check check-drop >/dev/null
+# Blank names must fail before saving, whether supplied to new or import.
+share_code=$("$app_binary" animation code check-drop)
+if "$app_binary" animation new '   ' >"$animations_dir/name-check.txt" 2>&1; then
+  print -u2 "a blank name created an animation"; exit 1
+fi
+if "$app_binary" animation import "$share_code" --name '   ' >"$animations_dir/name-check.txt" 2>&1; then
+  print -u2 "a blank import name created an animation"; exit 1
+fi
+[[ ! -e "$animations_dir/animation.json" ]] || { print -u2 "a blank name wrote a file"; exit 1; }
+"$app_binary" animation import "$share_code" --name '  Imported Draft  ' >/dev/null
+"$app_binary" animation check imported-draft >/dev/null
 "$app_binary" animation render check-drop --out "$animations_dir/check.png" >/dev/null
 [[ -s "$animations_dir/check.png" ]] || { print -u2 "animation render wrote nothing"; exit 1; }
 # Option values are never animation targets, and malformed creation arguments

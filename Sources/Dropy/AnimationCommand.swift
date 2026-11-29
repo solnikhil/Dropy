@@ -156,11 +156,10 @@ enum AnimationCommand {
     }
 
     private static func new(_ arguments: AnimationCommandArguments, _ library: AnimationLibrary) -> Int32 {
-        let words = arguments.positionals
-        guard !words.isEmpty else {
+        let name = arguments.positionals.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else {
             return fail("Name it: \(AnimationLibrary.command) new <name> [--from <style, example or file>]", status: 2)
         }
-        let name = words.joined(separator: " ")
         var animation = MotionStyle.balanced.animation
         if let from = option("--from", in: arguments) {
             guard let found = resolve(from, library) else { return notFound(from, library) }
@@ -232,11 +231,13 @@ enum AnimationCommand {
         guard let code = arguments.positionals.first(where: { $0.hasPrefix(AnimationFile.shareCodePrefix) }) else {
             return fail("Paste the code: \(AnimationLibrary.command) import \(AnimationFile.shareCodePrefix)… [--name <name>]", status: 2)
         }
+        let name = option("--name", in: arguments)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name?.isEmpty == true { return fail("--name requires a nonblank animation name.", status: 2) }
         let result = AnimationFile.read(shareCode: code)
         guard var animation = result.animation else {
             return fail(result.errors.map(\.message).joined(separator: "\n"))
         }
-        if let name = option("--name", in: arguments) { animation.name = name }
+        if let name { animation.name = name }
         let id = library.freeID(for: animation.name)
         do {
             print(try library.save(animation, as: id).path)
