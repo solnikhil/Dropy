@@ -174,6 +174,16 @@ fi
 [[ ! -e "$animations_dir/missing-path-source.json" ]] || { print -u2 "a missing source path created a file"; exit 1; }
 "$app_binary" animation check "$animations_dir/check-drop.json" >/dev/null
 "$app_binary" animation check check-drop.json >/dev/null
+cp "$animations_dir/check-drop.json" "$animations_dir/balanced.v2.json"
+"$app_binary" animation check balanced.v2 | grep -q '^balanced.v2.json: valid'
+"$app_binary" animation check balanced.v2.JSON | grep -q '^balanced.v2.json: valid'
+if "$app_binary" animation check balanced.missing >"$animations_dir/path-check.txt" 2>&1; then
+  print -u2 "an unknown dotted ID selected a built-in style"; exit 1
+fi
+if "$app_binary" animation watch balanced.v2 --slow nan >"$animations_dir/path-check.txt" 2>&1; then
+  print -u2 "watch accepted an invalid slowdown"; exit 1
+fi
+grep -q 'finite number' "$animations_dir/path-check.txt" || { print -u2 "watch did not find the dotted ID"; exit 1; }
 print '{ "open": 1 }' > "$animations_dir/broken.json"
 if "$app_binary" animation check broken >/dev/null 2>&1; then print -u2 "a broken animation passed its check"; exit 1; fi
 print '{ "dropyAnimation": 1e100 }' > "$animations_dir/oversized-version.json"
