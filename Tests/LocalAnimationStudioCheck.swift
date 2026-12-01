@@ -12,6 +12,7 @@ import DropyCore
         try verifyCrowdedKeyframes(in: folder)
         try verifyNonFiniteKeyEdits(in: folder)
         try verifySpringConversionPreservesDelay(in: folder)
+        try await verifyQueuedSavesKeepPendingEdit(in: folder)
         try await verifyExternalEditsSurviveAutosave(in: folder)
         try await verifyLatestExternalEditDuringGesture(in: folder)
         try await verifyDeletionDoesNotResurrectPendingEdits(in: folder)
@@ -190,6 +191,26 @@ import DropyCore
             model.undo()
             precondition(model.animation == animation)
         }
+    }
+
+    @MainActor private static func verifyQueuedSavesKeepPendingEdit(in folder: URL) async throws {
+        let (_, model, file) = try fixture(in: folder)
+        // Both saves publish catalog updates before the observation can run.
+        model.rename("First save")
+        model.saveNow()
+        model.rename("Second save")
+        model.saveNow()
+        model.rename("Pending edit")
+        try await settleUpdates()
+        precondition(model.animation.name == "Pending edit",
+                     "A queued notification from an older save must not replace the current edit")
+        model.saveNow()
+        precondition(AnimationLibrary.read(file).animation?.name == "Pending edit")
+        model.undo()
+        precondition(model.animation.name == "Second save")
+        model.undo()
+        precondition(model.animation.name == "First save",
+                     "Handling save notifications must not add rewind steps to undo history")
     }
 
     @MainActor private static func settleUpdates() async throws {
