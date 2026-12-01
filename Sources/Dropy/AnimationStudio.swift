@@ -75,8 +75,13 @@ final class AnimationStudioModel: ObservableObject {
         savedAnimation = animation
         written = library.entry(fileID)?.contents ?? AnimationFile.data(for: animation)
         validate()
-        observation = library.$entries.dropFirst().sink { [weak self] entries in
-            Task { @MainActor in self?.fileChanged(entries) }
+        observation = library.$entries.dropFirst().sink { [weak self] _ in
+            // @Published emits before assigning. Read the current catalog on
+            // the next actor turn so a queued event cannot replay an older save.
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.fileChanged(self.library.entries)
+            }
         }
     }
 
