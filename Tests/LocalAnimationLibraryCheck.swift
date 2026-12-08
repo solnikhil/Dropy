@@ -14,6 +14,7 @@ private final class WatcherLifetimeProbe: Sendable {}
         try verifyStableCatalogOrder(in: folder)
         try verifyFreeIDWithOccupiedPaths(in: folder)
         try verifyBoundedReads(in: folder)
+        try verifyReadFailureChanges(in: folder)
         try verifyPreservedTimestampEdits(in: folder)
         try verifyWatchedFileChanges(in: folder)
         let personalDocuments: [(String, Data)] = [
@@ -158,6 +159,35 @@ private final class WatcherLifetimeProbe: Sendable {}
             try? await Task.sleep(for: .milliseconds(10))
         }
         preconditionFailure("Timed out waiting for a folder-watcher lifecycle event")
+    }
+
+    @MainActor private static func verifyReadFailureChanges(in folder: URL) throws {
+        let target = folder.appendingPathComponent("oversized")
+        let link = folder.appendingPathComponent("read-failure.json")
+        defer {
+            try? FileManager.default.removeItem(at: link)
+            try? FileManager.default.removeItem(at: target)
+        }
+        try Data(repeating: 0, count: AnimationFile.maximumSize + 1).write(to: target)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: target)
+
+        let library = AnimationLibrary(folder: folder)
+        var watch = AnimationLibrary.FileChanges()
+        library.scan(notify: false)
+        let oversized = AnimationLibrary.read(link)
+        precondition(oversized.errors.first?.message.contains("at most") == true)
+        precondition(library.entry("read-failure")?.result == oversized)
+        precondition(watch.poll(link) == oversized)
+        precondition(watch.poll(link) == nil)
+
+        // Removing the target leaves the catalog entry and the link's mtime intact.
+        try FileManager.default.removeItem(at: target)
+        library.scan(notify: false)
+        let unreadable = AnimationLibrary.read(link)
+        precondition(unreadable.errors.first?.message == "The file could not be read.")
+        precondition(library.entry("read-failure")?.result == unreadable)
+        precondition(watch.poll(link) == unreadable)
+        precondition(watch.poll(link) == nil)
     }
 
     @MainActor private static func verifyBoundedReads(in folder: URL) throws {

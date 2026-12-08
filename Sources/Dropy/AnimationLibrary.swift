@@ -15,7 +15,8 @@ final class AnimationLibrary: ObservableObject {
         let url: URL
         var result: AnimationReadResult
         var modified: Date
-        let contents: Data?
+        fileprivate let snapshot: FileSnapshot
+        var contents: Data? { snapshot.contents }
 
         var animation: DropyAnimation? { result.animation }
         var name: String { result.animation?.name ?? id }
@@ -75,63 +76,77 @@ final class AnimationLibrary: ObservableObject {
         return AnimationText.shellQuoted("\(shownFolder)/\(filename)")
     }
 
-    /// Reads an animation file, refusing one too big to be an animation before loading it.
-    static func read(_ url: URL) -> AnimationReadResult {
-        read(url, contents: data(at: url))
-    }
+    fileprivate enum FileSnapshot: Equatable {
+        case readable(Data)
+        case oversized(Int)
+        case unreadable
 
-    private static func read(_ url: URL, contents: Data?) -> AnimationReadResult {
-        guard let data = contents else {
-            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-            let message = size > AnimationFile.maximumSize
-                ? "The file is \(size / 1024) KB; an animation file may be at most \(AnimationFile.maximumSize / 1024) KB."
-                : "The file could not be read."
+        var contents: Data? {
+            guard case .readable(let data) = self else { return nil }
+            return data
+        }
+
+        @MainActor func result(at url: URL) -> AnimationReadResult {
+            let message: String
+            switch self {
+            case .readable(let data):
+                return AnimationFile.read(data, fallbackName: AnimationLibrary.title(for: url.deletingPathExtension().lastPathComponent))
+            case .oversized(let size):
+                message = "The file is at least \(size) bytes; an animation file may be at most \(AnimationFile.maximumSize) bytes."
+            case .unreadable:
+                message = "The file could not be read."
+            }
             return AnimationReadResult(animation: nil, issues: [AnimationIssue(.error, "", message)])
         }
-        return AnimationFile.read(data, fallbackName: title(for: url.deletingPathExtension().lastPathComponent))
+    }
+
+    static func read(_ url: URL) -> AnimationReadResult {
+        snapshot(at: url).result(at: url)
     }
 
     /// A file's contents, or nil when it cannot be read or is too big to be an animation.
     static func data(at url: URL) -> Data? {
+        snapshot(at: url).contents
+    }
+
+    private static func snapshot(at url: URL) -> FileSnapshot {
         // Inspect the opened target, not metadata for a symlink or an earlier
         // version of the file. Nonblocking open also refuses to wait on a FIFO.
         let descriptor = Darwin.open(url.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC)
-        guard descriptor >= 0 else { return nil }
+        guard descriptor >= 0 else { return .unreadable }
         let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
         defer { try? handle.close() }
         var info = stat()
-        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-              info.st_size <= AnimationFile.maximumSize else { return nil }
+        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG else { return .unreadable }
+        guard info.st_size <= AnimationFile.maximumSize else { return .oversized(Int(info.st_size)) }
         var data = Data()
         do {
             // The file can grow after fstat. Read at most one byte past the limit
             // and handle short reads without ever allocating an unbounded buffer.
             while let chunk = try handle.read(upToCount: AnimationFile.maximumSize + 1 - data.count), !chunk.isEmpty {
                 data.append(chunk)
-                guard data.count <= AnimationFile.maximumSize else { return nil }
+                guard data.count <= AnimationFile.maximumSize else { return .oversized(data.count) }
             }
-            return data
-        } catch { return nil }
+            return .readable(data)
+        } catch { return .unreadable }
     }
 
     /// A terminal watch compares bounded content snapshots as well as save times.
     /// This catches timestamp-preserving edits while retaining replay-on-save for
     /// unchanged content. Missing files produce one diagnostic until recreated.
     @MainActor struct FileChanges {
-        private var hasRead = false
-        private var previous: Data?
+        private var previous: FileSnapshot?
         private var previousModification: Date?
 
         mutating func poll(_ url: URL) -> AnimationReadResult? {
-            let contents = AnimationLibrary.data(at: url)
+            let snapshot = AnimationLibrary.snapshot(at: url)
             // URL resource values may be cached on a reused URL. Fetch fresh
             // filesystem attributes so repeated polls observe ordinary saves too.
             let modified = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date
-            guard !hasRead || contents != previous || modified != previousModification else { return nil }
-            hasRead = true
-            previous = contents
+            guard snapshot != previous || modified != previousModification else { return nil }
+            previous = snapshot
             previousModification = modified
-            return AnimationLibrary.read(url, contents: contents)
+            return snapshot.result(at: url)
         }
     }
 
@@ -210,17 +225,16 @@ final class AnimationLibrary: ObservableObject {
             // smuggle text into what an agent reads; such files are not listed.
             guard Self.isUsable(id: id) else { continue }
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-            let contents = Self.data(at: url)
+            let snapshot = Self.snapshot(at: url)
             // File copies and external editors can preserve modification dates.
-            // Compare bounded contents; cache parsing, not the assumption that an
-            // unchanged timestamp means an unchanged animation.
+            // Reuse parsing only when the bytes or the read failure are unchanged.
             let result: AnimationReadResult
-            if let old = entry(id), old.url == url, old.contents == contents {
+            if let old = entry(id), old.url == url, old.snapshot == snapshot {
                 result = old.result
             } else {
-                result = Self.read(url, contents: contents)
+                result = snapshot.result(at: url)
             }
-            next.append(Entry(id: id, url: url, result: result, modified: modified, contents: contents))
+            next.append(Entry(id: id, url: url, result: result, modified: modified, snapshot: snapshot))
         }
         next.sort {
             let byName = $0.name.localizedStandardCompare($1.name)
